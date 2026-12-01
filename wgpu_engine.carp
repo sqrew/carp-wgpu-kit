@@ -1,0 +1,293 @@
+;; =============================================================================
+;; wgpu_engine.carp — Standalone WebGPU + GLFW + Emscripten Engine & BindGroup Kit
+;; =============================================================================
+
+(load "GLFW.carp")
+(load "WGPURender.carp")
+(relative-include "wgpu_kit_builder.h")
+
+(register-type GLFWwindow)
+
+(deftemplate glfw-window->voidptr (Fn [(Ptr GLFWwindow)] (Ptr ()))
+  "void* $NAME(GLFWwindow* w)"
+  "$DECL { return (void*)w; }")
+
+(deftemplate ref-to-ptr (Fn [(Ref a)] (Ptr a))
+  "void* $NAME(void* r)"
+  "$DECL { return r; }")
+
+(deftemplate int-array->void-ptr (Fn [(Ref (Array Int))] (Ptr ()))
+  "void* $NAME(Array__int* arr)"
+  "$DECL { return (void*)arr->data; }")
+
+;; --- Declarative BindGroup Builder (supports up to 24 bindings, 0 boilerplate!) ---
+(deftype Builder [p (Ptr ())])
+
+(deftemplate builder-new (Fn [] (Ptr ()))
+  "void* $NAME(void)"
+  "$DECL {
+      C_Builder* b = (C_Builder*)malloc(sizeof(C_Builder));
+      b->count = 0;
+      return (void*)b;
+  }")
+
+(deftemplate builder-free (Fn [(Ptr ())] ())
+  "void $NAME(void* b_ptr)"
+  "$DECL {
+      C_Builder* b = (C_Builder*)b_ptr;
+      if (b) free(b);
+  }")
+
+(deftemplate builder-add-buffer (Fn [(Ptr ()) WGPUBuffer] ())
+  "void $NAME(void* b_ptr, WGPUBuffer buf)"
+  "$DECL {
+      C_Builder* b = (C_Builder*)b_ptr;
+      if (!b || !buf || b->count >= 24) return;
+      b->entries[b->count] = (WGPUBindGroupEntry){
+          .binding = (uint32_t)b->count,
+          .buffer = buf,
+          .offset = 0,
+          .size = wgpuBufferGetSize(buf)
+      };
+      b->count++;
+  }")
+
+(deftemplate builder-add-uniform-buffer (Fn [(Ptr ()) (Ptr WGPUUniformBufferWrapper)] ())
+  "void $NAME(void* b_ptr, WGPUUniformBufferWrapper* ub)"
+  "$DECL {
+      C_Builder* b = (C_Builder*)b_ptr;
+      if (!b || !ub || b->count >= 24) return;
+      b->entries[b->count] = (WGPUBindGroupEntry){
+          .binding = (uint32_t)b->count,
+          .buffer = ub->buffer,
+          .offset = 0,
+          .size = ub->size
+      };
+      b->count++;
+  }")
+
+(deftemplate builder-add-vertex-buffer (Fn [(Ptr ()) (Ptr WGPUVertexBufferWrapper)] ())
+  "void $NAME(void* b_ptr, WGPUVertexBufferWrapper* vb)"
+  "$DECL {
+      C_Builder* b = (C_Builder*)b_ptr;
+      if (!b || !vb || b->count >= 24) return;
+      b->entries[b->count] = (WGPUBindGroupEntry){
+          .binding = (uint32_t)b->count,
+          .buffer = vb->buffer,
+          .offset = 0,
+          .size = vb->size
+      };
+      b->count++;
+  }")
+
+(deftemplate builder-add-texture (Fn [(Ptr ()) (Ptr WGPURenderTexture)] ())
+  "void $NAME(void* b_ptr, WGPURenderTexture* tex)"
+  "$DECL {
+      C_Builder* b = (C_Builder*)b_ptr;
+      if (!b || !tex || b->count >= 24) return;
+      b->entries[b->count] = (WGPUBindGroupEntry){
+          .binding = (uint32_t)b->count,
+          .textureView = tex->view
+      };
+      b->count++;
+  }")
+
+(deftemplate builder-add-sampler (Fn [(Ptr ()) WGPUSampler] ())
+  "void $NAME(void* b_ptr, WGPUSampler samp)"
+  "$DECL {
+      C_Builder* b = (C_Builder*)b_ptr;
+      if (!b || !samp || b->count >= 24) return;
+      b->entries[b->count] = (WGPUBindGroupEntry){
+          .binding = (uint32_t)b->count,
+          .sampler = samp
+      };
+      b->count++;
+  }")
+
+(deftemplate builder-build-compute (Fn [(Ptr WGPUContext) WGPUComputePipeline (Ptr ())] WGPUBindGroup)
+  "WGPUBindGroup $NAME(WGPUContext* ctx, WGPUComputePipeline pipe, void* b_ptr)"
+  "$DECL {
+      C_Builder* b = (C_Builder*)b_ptr;
+      if (!ctx || !pipe || !b) return NULL;
+      WGPUBindGroupLayout layout = wgpuComputePipelineGetBindGroupLayout(pipe, 0);
+      if (!layout) return NULL;
+      WGPUBindGroupDescriptor desc = {
+          .layout = layout,
+          .entryCount = (size_t)b->count,
+          .entries = b->entries,
+      };
+      WGPUBindGroup bg = wgpuDeviceCreateBindGroup(ctx->device, &desc);
+      wgpuBindGroupLayoutRelease(layout);
+      return bg;
+  }")
+
+(deftemplate builder-build-render (Fn [(Ptr WGPUContext) WGPURenderPipeline (Ptr ())] WGPUBindGroup)
+  "WGPUBindGroup $NAME(WGPUContext* ctx, WGPURenderPipeline pipe, void* b_ptr)"
+  "$DECL {
+      C_Builder* b = (C_Builder*)b_ptr;
+      if (!ctx || !pipe || !b) return NULL;
+      WGPUBindGroupLayout layout = wgpuRenderPipelineGetBindGroupLayout(pipe, 0);
+      if (!layout) return NULL;
+      WGPUBindGroupDescriptor desc = {
+          .layout = layout,
+          .entryCount = (size_t)b->count,
+          .entries = b->entries,
+      };
+      WGPUBindGroup bg = wgpuDeviceCreateBindGroup(ctx->device, &desc);
+      wgpuBindGroupLayoutRelease(layout);
+      return bg;
+  }")
+
+(deftemplate builder-build-render-wrapper (Fn [(Ptr WGPUContext) (Ptr WGPURenderPipelineWrapper) (Ptr ())] WGPUBindGroup)
+  "WGPUBindGroup $NAME(WGPUContext* ctx, WGPURenderPipelineWrapper* pipe, void* b_ptr)"
+  "$DECL {
+      C_Builder* b = (C_Builder*)b_ptr;
+      if (!ctx || !pipe || !pipe->pipeline || !b) return NULL;
+      WGPUBindGroupLayout layout = wgpuRenderPipelineGetBindGroupLayout(pipe->pipeline, 0);
+      if (!layout) return NULL;
+      WGPUBindGroupDescriptor desc = {
+          .layout = layout,
+          .entryCount = (size_t)b->count,
+          .entries = b->entries,
+      };
+      WGPUBindGroup bg = wgpuDeviceCreateBindGroup(ctx->device, &desc);
+      wgpuBindGroupLayoutRelease(layout);
+      return bg;
+  }")
+
+;; --- Managed RAII Wrappers ---
+(deftype M-WGPUContext [p (Ptr WGPUContext)])
+(defmodule M-WGPUContext
+  (defn delete [x] (WGPU.free-context @(M-WGPUContext.p x)))
+  (sig prn-val (Fn [M-WGPUContext] String))
+  (defn prn-val [x] (M-WGPUContext.str &x)))
+(implements delete M-WGPUContext.delete)
+(implements prn M-WGPUContext.prn-val)
+
+(deftype M-GLFWWindow [p (Ptr GLFWwindow)])
+(defmodule M-GLFWWindow
+  (defn delete [x]
+    (do
+      (GLFW.destroy-window @(M-GLFWWindow.p x))
+      (GLFW.terminate)))
+  (sig prn-val (Fn [M-GLFWWindow] String))
+  (defn prn-val [x] (M-GLFWWindow.str &x)))
+(implements delete M-GLFWWindow.delete)
+(implements prn M-GLFWWindow.prn-val)
+
+(deftype M-WGPUSurface [p (Ptr WGPURenderSurface)])
+(defmodule M-WGPUSurface
+  (defn delete [x] (WGPURender.free-surface @(M-WGPUSurface.p x)))
+  (sig prn-val (Fn [M-WGPUSurface] String))
+  (defn prn-val [x] (M-WGPUSurface.str &x)))
+(implements delete M-WGPUSurface.delete)
+(implements prn M-WGPUSurface.prn-val)
+
+(deftype Engine [
+  ctx M-WGPUContext
+  win M-GLFWWindow
+  surf M-WGPUSurface
+  width Int
+  height Int
+  start-time Double
+])
+
+(defmodule Engine
+  (defn create [title init-w init-h]
+    (result-do [
+      c-ptr (match (WGPU.create-context)
+              (Result.Error e) (Result.Error (str* "GPU context creation failed: " e))
+              (Result.Success c) (Result.Success c))
+      ctx (Result.Success (M-WGPUContext.init c-ptr))
+      _ (if (= (GLFW.init) GLFW.FALSE)
+          (Result.Error @"GLFW init failed")
+          (Result.Success ()))
+      w-ptr (do
+              (GLFW.window-hint GLFW.CLIENT_API GLFW.NO_API)
+              (let [w (GLFW.create-window init-w init-h (String.cstr title) NULL NULL)]
+                (if (null? w)
+                  (Result.Error @"Failed to create GLFW window")
+                  (Result.Success w))))
+      win (Result.Success (M-GLFWWindow.init w-ptr))
+      s-ptr (match (WGPURender.create-surface c-ptr (glfw-window->voidptr w-ptr) init-w init-h)
+               (Result.Error e) (Result.Error (str* "Surface failed: " e))
+               (Result.Success s) (Result.Success s))
+      surf (Result.Success (M-WGPUSurface.init s-ptr))]
+      (Result.Success (Engine.init ctx win surf init-w init-h (GLFW.get-time)))))
+
+  (defn should-close? [eng]
+    (= (GLFW.window-should-close @(M-GLFWWindow.p (Engine.win eng))) GLFW.TRUE))
+
+  (defn update-time [eng]
+    (Double.to-float (- (GLFW.get-time) @(Engine.start-time eng))))
+
+  (defn poll-events [eng]
+    (GLFW.poll-events))
+
+  (defn handle-resize [eng]
+    (let [win @(M-GLFWWindow.p (Engine.win eng))
+          ctx @(M-WGPUContext.p (Engine.ctx eng))
+          surf @(M-WGPUSurface.p (Engine.surf eng))
+          w 0
+          h 0]
+      (do
+        (GLFW.get-framebuffer-size win (ref-to-ptr &w) (ref-to-ptr &h))
+        (when (or (/= w @(Engine.width eng)) (/= h @(Engine.height eng)))
+          (do
+            (WGPURender.resize-surface surf ctx w h)
+            (Engine.set-width! eng w)
+            (Engine.set-height! eng h))))))
+
+  (defn begin-frame [eng]
+    (let [surf @(M-WGPUSurface.p (Engine.surf eng))
+          ctx @(M-WGPUContext.p (Engine.ctx eng))]
+      (match (WGPURender.begin-frame surf ctx)
+        (Result.Error _e) (Maybe.Nothing)
+        (Result.Success frame) (Maybe.Just frame))))
+
+  (defn end-frame [eng frame]
+    (let [surf @(M-WGPUSurface.p (Engine.surf eng))
+          ctx @(M-WGPUContext.p (Engine.ctx eng))]
+      (do
+        (WGPURender.end-frame frame surf ctx)
+        (WGPURender.free-frame frame))))
+
+  (defn create-pipeline [eng wgsl vs-entry fs-entry]
+    (WGPURender.create-pipeline @(M-WGPUContext.p (Engine.ctx eng)) wgsl vs-entry fs-entry &(WGPURender.surface-format @(M-WGPUSurface.p (Engine.surf eng)))))
+
+  (defn create-uniform-buffer [eng size]
+    (WGPURender.create-uniform-buffer @(M-WGPUContext.p (Engine.ctx eng)) size))
+
+  (defn update-uniform-buffer [eng ub data]
+    (WGPURender.update-uniform-buffer- @(M-WGPUContext.p (Engine.ctx eng)) ub (WGPU.array->ptr data) (Uint64.from-long (Long.from-int (* (Array.length data) 4)))))
+
+  (defn create-bind-group [eng pipeline uniform-buffer]
+    (WGPURender.create-render-uniform-bind-group @(M-WGPUContext.p (Engine.ctx eng)) pipeline uniform-buffer))
+
+  (defn free-bind-group [bg]
+    (WGPURender.free-bind-group bg))
+
+  (defn free-pipeline [pipe]
+    (WGPURender.free-pipeline pipe))
+
+  (defn free-uniform-buffer [ub]
+    (WGPURender.free-uniform-buffer ub))
+)
+
+(defmodule WGPUVertexBufferWrapper
+  (deftemplate get-buffer (Fn [(Ptr WGPUVertexBufferWrapper)] WGPUBuffer)
+    "WGPUBuffer $NAME(WGPUVertexBufferWrapper* vb)"
+    "$DECL { return vb->buffer; }")
+  (deftemplate update-offset (Fn [(Ptr WGPUContext) (Ptr WGPUVertexBufferWrapper) Uint64 (Ptr Float) Uint64] ())
+    "void $NAME(WGPUContext* ctx, WGPUVertexBufferWrapper* vb, uint64_t offset, float* data, uint64_t size)"
+    "$DECL { wgpuQueueWriteBuffer(ctx->queue, vb->buffer, offset, data, size); }")
+)
+
+(deftemplate set-emscripten-main-loop-arg (Fn [(Ptr ()) (Ptr ())] ())
+  "void $NAME(void* func, void* arg)"
+  "$DECL {
+#ifdef __EMSCRIPTEN__
+    #include <emscripten.h>
+    emscripten_set_main_loop_arg((em_arg_callback_func)func, arg, 0, 1);
+#endif
+  }")

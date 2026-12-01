@@ -1,0 +1,9 @@
+;; =============================================================================
+;; wgpu_kit.carp — Umbrella loader for Carp WebGPU + GLFW + Emscripten App Kit
+;; =============================================================================
+
+(load "input.carp")
+(load "glfw_backend.carp")
+(load "wgpu_engine.carp")
+(load "gpu_batcher.carp")
+(load "line_pass.carp")
