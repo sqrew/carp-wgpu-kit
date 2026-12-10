@@ -278,9 +278,146 @@
   (deftemplate get-buffer (Fn [(Ptr WGPUVertexBufferWrapper)] WGPUBuffer)
     "WGPUBuffer $NAME(WGPUVertexBufferWrapper* vb)"
     "$DECL { return vb->buffer; }")
+  (deftemplate get-size (Fn [(Ptr WGPUVertexBufferWrapper)] Uint64)
+    "uint64_t $NAME(WGPUVertexBufferWrapper* vb)"
+    "$DECL { return vb ? vb->size : 0ull; }")
   (deftemplate update-offset (Fn [(Ptr WGPUContext) (Ptr WGPUVertexBufferWrapper) Uint64 (Ptr Float) Uint64] ())
     "void $NAME(WGPUContext* ctx, WGPUVertexBufferWrapper* vb, uint64_t offset, float* data, uint64_t size)"
     "$DECL { wgpuQueueWriteBuffer(ctx->queue, vb->buffer, offset, data, size); }")
+)
+
+(defmodule WGPUIndexBufferWrapper
+  (deftemplate get-buffer (Fn [(Ptr WGPUIndexBufferWrapper)] WGPUBuffer)
+    "WGPUBuffer $NAME(WGPUIndexBufferWrapper* ib)"
+    "$DECL { return ib->buffer; }")
+  (deftemplate get-byte-size (Fn [(Ptr WGPUIndexBufferWrapper)] Uint64)
+    "uint64_t $NAME(WGPUIndexBufferWrapper* ib)"
+    "$DECL { return ib ? ((uint64_t)ib->count * 4ull) : 0ull; }")
+)
+
+;; --- Raw WebGPU Render Pipeline & Composable RenderPassEncoder Primitives ---
+(register-type WGPURenderPipeline)
+(defmodule WGPURenderPipeline
+  (deftemplate copy (Fn [(Ref WGPURenderPipeline)] WGPURenderPipeline)
+    "WGPURenderPipeline $NAME(WGPURenderPipeline* p)"
+    "$DECL { return *p; }")
+  (implements copy WGPURenderPipeline.copy)
+
+  (deftemplate str (Fn [(Ref WGPURenderPipeline)] String)
+    "String $NAME(WGPURenderPipeline* p)"
+    "$DECL { (void)p; return strdup(\"WGPURenderPipeline\"); }")
+  (implements str WGPURenderPipeline.str)
+
+  (deftemplate prn (Fn [WGPURenderPipeline] String)
+    "String $NAME(WGPURenderPipeline p)"
+    "$DECL { (void)p; return strdup(\"WGPURenderPipeline\"); }")
+  (implements prn WGPURenderPipeline.prn)
+
+  (deftemplate null?- (Fn [WGPURenderPipeline] Bool)
+    "bool $NAME(WGPURenderPipeline p)"
+    "$DECL { return p == NULL; }")
+
+  (deftemplate free (Fn [WGPURenderPipeline] ())
+    "void $NAME(WGPURenderPipeline p)"
+    "$DECL { if (p) wgpuRenderPipelineRelease(p); }")
+
+  (defn delete [x] (WGPURenderPipeline.free @x))
+)
+(implements delete WGPURenderPipeline.delete)
+
+(register-type WGPURenderPassEncoder)
+(defmodule WGPURenderPassEncoder
+  (deftemplate copy (Fn [(Ref WGPURenderPassEncoder)] WGPURenderPassEncoder)
+    "WGPURenderPassEncoder $NAME(WGPURenderPassEncoder* p)"
+    "$DECL { return *p; }")
+  (implements copy WGPURenderPassEncoder.copy)
+
+  (deftemplate str (Fn [(Ref WGPURenderPassEncoder)] String)
+    "String $NAME(WGPURenderPassEncoder* p)"
+    "$DECL { (void)p; return strdup(\"WGPURenderPassEncoder\"); }")
+  (implements str WGPURenderPassEncoder.str)
+
+  (deftemplate prn (Fn [WGPURenderPassEncoder] String)
+    "String $NAME(WGPURenderPassEncoder p)"
+    "$DECL { (void)p; return strdup(\"WGPURenderPassEncoder\"); }")
+  (implements prn WGPURenderPassEncoder.prn)
+)
+
+(defmodule RenderPass
+  (deftemplate null?- (Fn [WGPURenderPassEncoder] Bool)
+    "bool $NAME(WGPURenderPassEncoder p)"
+    "$DECL { return p == NULL; }")
+
+  (deftemplate begin (Fn [(Ptr WGPUFrameState) (Ptr WGPUDepthTexture) Bool Bool Bool Float Float Float] WGPURenderPassEncoder)
+    "WGPURenderPassEncoder $NAME(WGPUFrameState* frame, WGPUDepthTexture* depth, bool clear_color, bool clear_depth, bool store_depth, float r, float g, float b)"
+    "$DECL {
+        if (!frame || !frame->encoder || !frame->swapchain_view) return NULL;
+        WGPURenderPassColorAttachment color_att = {
+            .view = frame->swapchain_view,
+            .loadOp = clear_color ? WGPULoadOp_Clear : WGPULoadOp_Load,
+            .storeOp = WGPUStoreOp_Store,
+            .clearValue = { .r = (double)r, .g = (double)g, .b = (double)b, .a = 1.0 },
+            .depthSlice = WGPU_DEPTH_SLICE_UNDEFINED,
+        };
+        WGPURenderPassDepthStencilAttachment depth_att = {0};
+        if (depth && depth->view) {
+            depth_att.view = depth->view;
+            depth_att.depthLoadOp = clear_depth ? WGPULoadOp_Clear : WGPULoadOp_Load;
+            depth_att.depthStoreOp = store_depth ? WGPUStoreOp_Store : WGPUStoreOp_Discard;
+            depth_att.depthClearValue = 1.0f;
+            depth_att.stencilLoadOp = WGPULoadOp_Undefined;
+            depth_att.stencilStoreOp = WGPUStoreOp_Undefined;
+            depth_att.depthReadOnly = false;
+            depth_att.stencilReadOnly = false;
+        }
+        WGPURenderPassDescriptor pass_desc = {
+            .colorAttachmentCount = 1,
+            .colorAttachments = &color_att,
+            .depthStencilAttachment = (depth && depth->view) ? &depth_att : NULL,
+        };
+        return wgpuCommandEncoderBeginRenderPass(frame->encoder, &pass_desc);
+    }")
+
+  (deftemplate set-pipeline! (Fn [WGPURenderPassEncoder WGPURenderPipeline] ())
+    "void $NAME(WGPURenderPassEncoder pass, WGPURenderPipeline pipe)"
+    "$DECL { if (pass && pipe) wgpuRenderPassEncoderSetPipeline(pass, pipe); }")
+
+  (deftemplate set-pipeline-wrapper! (Fn [WGPURenderPassEncoder (Ptr WGPURenderPipelineWrapper)] ())
+    "void $NAME(WGPURenderPassEncoder pass, WGPURenderPipelineWrapper* wrap)"
+    "$DECL { if (pass && wrap && wrap->pipeline) wgpuRenderPassEncoderSetPipeline(pass, wrap->pipeline); }")
+
+  (deftemplate set-bind-group! (Fn [WGPURenderPassEncoder Uint32 WGPUBindGroup] ())
+    "void $NAME(WGPURenderPassEncoder pass, uint32_t group_idx, WGPUBindGroup bg)"
+    "$DECL { if (pass && bg) wgpuRenderPassEncoderSetBindGroup(pass, group_idx, bg, 0, NULL); }")
+
+  (deftemplate set-vertex-buffer! (Fn [WGPURenderPassEncoder Uint32 WGPUBuffer Uint64 Uint64] ())
+    "void $NAME(WGPURenderPassEncoder pass, uint32_t slot, WGPUBuffer buf, uint64_t offset, uint64_t size)"
+    "$DECL { if (pass && buf && size > 0ull) wgpuRenderPassEncoderSetVertexBuffer(pass, slot, buf, offset, size); }")
+
+  (deftemplate set-index-buffer-u32! (Fn [WGPURenderPassEncoder WGPUBuffer Uint64 Uint64] ())
+    "void $NAME(WGPURenderPassEncoder pass, WGPUBuffer buf, uint64_t offset, uint64_t size)"
+    "$DECL { if (pass && buf && size > 0ull) wgpuRenderPassEncoderSetIndexBuffer(pass, buf, WGPUIndexFormat_Uint32, offset, size); }")
+
+  (deftemplate draw! (Fn [WGPURenderPassEncoder Uint32 Uint32 Uint32 Uint32] ())
+    "void $NAME(WGPURenderPassEncoder pass, uint32_t vert_count, uint32_t inst_count, uint32_t first_vert, uint32_t first_inst)"
+    "$DECL { if (pass && vert_count > 0u && inst_count > 0u) wgpuRenderPassEncoderDraw(pass, vert_count, inst_count, first_vert, first_inst); }")
+
+  (deftemplate draw-indirect! (Fn [WGPURenderPassEncoder WGPUBuffer Uint64] ())
+    "void $NAME(WGPURenderPassEncoder pass, WGPUBuffer indirect_buf, uint64_t offset)"
+    "$DECL { if (pass && indirect_buf) wgpuRenderPassEncoderDrawIndirect(pass, indirect_buf, offset); }")
+
+  (deftemplate draw-indexed-indirect! (Fn [WGPURenderPassEncoder WGPUBuffer Uint64] ())
+    "void $NAME(WGPURenderPassEncoder pass, WGPUBuffer indirect_buf, uint64_t offset)"
+    "$DECL { if (pass && indirect_buf) wgpuRenderPassEncoderDrawIndexedIndirect(pass, indirect_buf, offset); }")
+
+  (deftemplate end! (Fn [WGPURenderPassEncoder] ())
+    "void $NAME(WGPURenderPassEncoder pass)"
+    "$DECL {
+        if (pass) {
+            wgpuRenderPassEncoderEnd(pass);
+            wgpuRenderPassEncoderRelease(pass);
+        }
+    }")
 )
 
 (deftemplate set-emscripten-main-loop-arg (Fn [(Ptr ()) (Ptr ())] ())

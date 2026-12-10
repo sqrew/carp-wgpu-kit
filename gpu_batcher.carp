@@ -6,6 +6,7 @@
   (register begin-batch (Fn [(Ptr WGPUContext)] WGPUCommandEncoder) "gpu_batch_begin")
   (register batch-dispatch (Fn [WGPUCommandEncoder WGPUComputePipeline WGPUBindGroup Int] ()) "gpu_batch_dispatch")
   (register batch-copy-buffer (Fn [WGPUCommandEncoder WGPUBuffer WGPUBuffer Long] ()) "gpu_batch_copy_buffer_to_buffer")
+  (register batch-clear-buffer (Fn [WGPUCommandEncoder WGPUBuffer Long Long] ()) "gpu_batch_clear_buffer")
   (register batch-copy-texture (Fn [WGPUCommandEncoder WGPUBuffer Long (Ptr WGPURenderTexture) Int Int Int Int Int Int] ()) "gpu_batch_copy_buffer_to_3d_texture")
   (register batch-copy-texture-to-buffer (Fn [WGPUCommandEncoder (Ptr WGPURenderTexture) Int Int Int WGPUBuffer Long Int Int Int] ()) "gpu_batch_copy_texture_to_buffer")
   (register end-batch (Fn [(Ptr WGPUContext) WGPUCommandEncoder] ()) "gpu_batch_end")
