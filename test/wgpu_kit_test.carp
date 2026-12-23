@@ -1,0 +1,122 @@
+;; =============================================================================
+;; carp-wgpu-kit / test/wgpu_kit_test.carp
+;; Live Radeon RX 580 + `--log-memory` Verification for `carp-wgpu-kit`
+;; =============================================================================
+
+(load "Test.carp")
+(load "../wgpu_kit.carp")
+
+(defn main []
+  (let [state (Test.State.init 0 0)]
+    (do
+      ;; 1. WkitBridge parameter mailbox, command FIFO, & aim-ray-dir
+      (WkitBridge.set-param! 0 3.5)
+      (WkitBridge.set-param! 7 1.0)
+      (WkitBridge.push-cmd! 11)
+      (WkitBridge.push-cmd! 42)
+      (set! state (Test.assert-true &state
+                    (and (< (Double.abs (- (WkitBridge.param 0) 3.5)) 0.0001)
+                         (and (= (WkitBridge.param-int 0) 4)
+                              (WkitBridge.param-bool? 7)))
+                    "WkitBridge 64-slot float/int/bool parameter mailbox roundtrips cleanly"))
+      (set! state (Test.assert-true &state
+                    (and (= (WkitBridge.consume-cmd) 11)
+                         (and (= (WkitBridge.consume-cmd) 42)
+                              (= (WkitBridge.consume-cmd) 0)))
+                    "WkitBridge command FIFO drains in order and returns 0 when empty"))
+
+      (WkitBridge.set-input-state! 5 0.0)
+      (WkitBridge.set-input-state! 1 0.0)
+      (WkitBridge.set-input-state! 7 0.5)
+      (WkitBridge.set-input-state! 8 -0.25)
+      (let [fwd (Vector3.init 0.0 0.0 -1.0)
+            up  (Vector3.init 0.0 1.0 0.0)
+            ray (WkitBridge.aim-ray-dir &fwd &up 800 600 0.577350269)]
+        (set! state (Test.assert-true &state
+                      (and (< (Double.abs (- (Vector3.mag &ray) 1.0)) 0.00001)
+                           (and (> @(Vector3.x &ray) 0.1) (< @(Vector3.y &ray) -0.05)))
+                      "WkitBridge.aim-ray-dir computes normalized NDC cursor ray when unlocked")))
+
+      ;; 2. Live RX 580 Explicit-Layout Compute + Unused-Binding Fullscreen Pass + Headless 64x64 Render Verify
+      (match (WGPU.create-context)
+        (Result.Error e)
+          (do
+            (IO.println &(String.concat &[@"WGPU context error: " e]))
+            (set! state (Test.assert-true &state false "WGPU.create-context succeeds with fallback support")))
+        (Result.Success ctx)
+          (let [comp-wgsl @"struct CUni { scale: f32, pad0: f32, pad1: f32, pad2: f32 };
+@group(0) @binding(0) var<uniform> cu: CUni;
+@group(0) @binding(1) var<storage, read> unused_ro: array<u32>;
+@group(0) @binding(2) var<storage, read_write> out_buf: array<f32>;
+@compute @workgroup_size(4, 1, 1)
+fn cs_test(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if (gid.x < 4u) { out_buf[gid.x] = f32(gid.x + 1u) * cu.scale; }
+}"
+                ren-wgsl (String.concat &[
+                           (WkitWGSL.fullscreen-vs-wgsl)
+                           @"struct RUni { tint: vec4<f32> };
+@group(0) @binding(0) var<uniform> ru: RUni;
+@group(0) @binding(1) var<storage, read> unused_lut: array<u32>;
+@group(0) @binding(2) var<storage, read> vals: array<f32>;
+@fragment
+fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    let v = vals[0] * 0.01;
+    return vec4<f32>(ru.tint.xyz + vec3<f32>(v, in.ndc.x * 0.1, in.ndc.y * 0.1), 1.0);
+}"])
+                ckinds [WkitApp.bind-uniform WkitApp.bind-readonly-storage WkitApp.bind-storage]
+                cmins  [16 0 0]
+                rkinds [WkitApp.bind-uniform WkitApp.bind-readonly-storage WkitApp.bind-readonly-storage]
+                rmins  [16 0 0]
+                b-uni  (WkitApp.create-uniform-buffer ctx 16)
+                b-ro   (WkitApp.create-storage-buffer ctx 16 false)
+                b-out  (WkitApp.create-storage-buffer ctx 16 true)
+                u-data [2.5f 0.0f 0.0f 1.0f]]
+            (do
+              (WGPU.write-floats ctx b-uni &u-data)
+              (match (WkitApp.create-explicit-compute ctx &comp-wgsl "cs_test" &ckinds &cmins)
+                (Result.Error ce)
+                  (do
+                    (IO.println &(String.concat &[@"Compute error: " ce]))
+                    (set! state (Test.assert-true &state false "Explicit compute compiles with unused storage binding")))
+                (Result.Success comp)
+                  (let [cbufs [b-uni b-ro b-out]
+                        esz   (the (Array Uint64) [])
+                        cbg   (WkitApp.bind-compute-buffers ctx comp &cbufs &esz)
+                        enc   (GPUBatcher.begin-batch ctx)]
+                    (do
+                      (WkitApp.encode-compute! enc comp cbg 1 1 1)
+                      (GPUBatcher.end-batch ctx enc)
+                      (let [rb (WGPU.read-floats ctx b-out 4)]
+                        (set! state (Test.assert-true &state
+                                      (and (< (Float.abs (- @(Array.unsafe-nth &rb 0) 2.5f)) 0.001f)
+                                           (< (Float.abs (- @(Array.unsafe-nth &rb 3) 10.0f)) 0.001f))
+                                      "Explicit-layout compute pipeline dispatches and survives unused storage bindings!")))
+                      (WGPU.free-bind-group cbg)
+                      (WkitApp.free-explicit-compute comp))))
+
+              (match (WkitApp.create-fullscreen-pass ctx &ren-wgsl "vs_main" "fs_main" "bgra8unorm" &rkinds &rmins)
+                (Result.Error re)
+                  (do
+                    (IO.println &(String.concat &[@"Render error: " re]))
+                    (set! state (Test.assert-true &state false "Explicit fullscreen pass compiles")))
+                (Result.Success pass)
+                  (let [rbufs [b-uni b-ro b-out]
+                        esz   (the (Array Uint64) [])
+                        rbg   (WkitApp.bind-fullscreen-buffers ctx pass &rbufs &esz)
+                        ok?   (WkitApp.verify-headless-draw! ctx pass rbg 64 64)]
+                    (do
+                      (set! state (Test.assert-true &state ok?
+                                    "WkitApp.verify-headless-draw! executes 64x64 offscreen fullscreen pass on RX 580!"))
+                      (WGPU.free-bind-group rbg)
+                      (WkitApp.free-fullscreen-pass pass))))
+
+              (WGPU.free-buffer b-out)
+              (WGPU.free-buffer b-ro)
+              (WGPU.free-buffer b-uni)
+              (WGPU.free-context ctx))))
+
+      (IO.println &(String.concat &[
+        @"Passed: " (Int.str @(Test.State.passed &state))
+        @", Failed: " (Int.str @(Test.State.failed &state))
+      ]))
+      (if (> @(Test.State.failed &state) 0) 1 0))))

@@ -1,0 +1,226 @@
+;; =============================================================================
+;; carp-wgpu-kit / wgpu_web_app.carp
+;; Turnkey Native-GLFW + Browser-Emscripten WebGPU App Harness:
+;;   - `WkitWGSL`            : Standard 3-vertex NDC fullscreen triangle `@vertex`
+;;   - `WkitExplicitCompute` : Explicit-layout compute pipeline (0 `auto` dead-binding traps)
+;;   - `WkitFullscreenPass`  : Explicit-layout fullscreen pass + headless 64x64 RX 580 verifier
+;;   - `WkitBridge`          : Unified GLFW + HTML/JS 64-slot param mailbox, command FIFO,
+;;                             pointer-lock / HUD-hover input gating, queued canvas resize,
+;;                             & `aim-ray-dir`
+;; =============================================================================
+
+(load "Vector.carp")
+(relative-include "wgpu_web_app.h")
+
+(register-type WkitExplicitCompute)
+(register-type WkitFullscreenPass)
+(register-type WGPUBindGroupLayout)
+(register-type WGPUTextureView)
+
+(deftemplate wkit-int-ref-ptr (Fn [(Ref Int)] (Ptr Int))
+  "int* $NAME(int* r)"
+  "$DECL { return r; }")
+
+(deftemplate wkit-int-arr-ptr (Fn [(Ref (Array Int))] (Ptr Int))
+  "int* $NAME(Array* a)"
+  "$DECL { return (int*)a->data; }")
+
+(deftemplate wkit-u64-arr-ptr (Fn [(Ref (Array Uint64))] (Ptr Uint64))
+  "uint64_t* $NAME(Array* a)"
+  "$DECL { return (uint64_t*)a->data; }")
+
+(deftemplate wkit-buf-arr-ptr (Fn [(Ref (Array WGPUBuffer))] (Ptr WGPUBuffer))
+  "WGPUBuffer* $NAME(Array* a)"
+  "$DECL { return (WGPUBuffer*)a->data; }")
+
+(deftemplate wkit-bgl-of-compute (Fn [(Ptr WkitExplicitCompute)] WGPUBindGroupLayout)
+  "WGPUBindGroupLayout $NAME(WkitExplicitCompute* c)"
+  "$DECL { return c ? c->bgl : NULL; }")
+
+(deftemplate wkit-bgl-of-fullscreen (Fn [(Ptr WkitFullscreenPass)] WGPUBindGroupLayout)
+  "WGPUBindGroupLayout $NAME(WkitFullscreenPass* p)"
+  "$DECL { return p ? p->bgl : NULL; }")
+
+(register wkit-make-uniform-buf (Fn [(Ptr WGPUContext) Uint64] WGPUBuffer) "wkit_make_uniform_buf")
+(register wkit-make-storage-buf (Fn [(Ptr WGPUContext) Uint64 Int] WGPUBuffer) "wkit_make_storage_buf")
+
+(register wkit-create-explicit-compute-c
+  (Fn [(Ptr WGPUContext) (Ptr CChar) (Ptr CChar) Int (Ptr Int) (Ptr Int)] (Ptr WkitExplicitCompute))
+  "wkit_create_explicit_compute")
+
+(register wkit-free-explicit-compute-c
+  (Fn [(Ptr WkitExplicitCompute)] ())
+  "wkit_free_explicit_compute")
+
+(register wkit-create-fullscreen-pass-c
+  (Fn [(Ptr WGPUContext) (Ptr CChar) (Ptr CChar) (Ptr CChar) (Ptr CChar) Int (Ptr Int) (Ptr Int)] (Ptr WkitFullscreenPass))
+  "wkit_create_fullscreen_pass")
+
+(register wkit-free-fullscreen-pass-c
+  (Fn [(Ptr WkitFullscreenPass)] ())
+  "wkit_free_fullscreen_pass")
+
+(register wkit-bind-explicit-buffers-c
+  (Fn [(Ptr WGPUContext) WGPUBindGroupLayout Int (Ptr WGPUBuffer) (Ptr Uint64)] WGPUBindGroup)
+  "wkit_bind_explicit_buffers")
+
+(register wkit-encode-compute-dispatch-c
+  (Fn [WGPUCommandEncoder (Ptr WkitExplicitCompute) WGPUBindGroup Uint32 Uint32 Uint32] ())
+  "wkit_encode_compute_dispatch")
+
+(register wkit-encode-fullscreen-draw-c
+  (Fn [WGPUCommandEncoder WGPUTextureView (Ptr WkitFullscreenPass) WGPUBindGroup Double Double Double Double Int] ())
+  "wkit_encode_fullscreen_draw")
+
+(register wkit-headless-draw-verify-c
+  (Fn [(Ptr WGPUContext) (Ptr WkitFullscreenPass) WGPUBindGroup Int Int] Int)
+  "wkit_headless_draw_verify")
+
+(register wkit-install-callbacks-c (Fn [(Ptr GLFWwindow)] ())               "wkit_install_callbacks")
+(register wkit-poll-canvas-size-c  (Fn [(Ptr GLFWwindow) (Ptr Int) (Ptr Int)] ()) "wkit_poll_canvas_size")
+(register wkit-set-param-slot-c    (Fn [Int Double] ())                     "wkit_set_param_slot")
+(register wkit-get-param-slot-c    (Fn [Int] Double)                        "wkit_get_param_slot")
+(register wkit-push-cmd-c          (Fn [Int] ())                            "wkit_push_cmd_internal")
+(register wkit-consume-cmd-c       (Fn [] Int)                              "wkit_consume_cmd")
+(register wkit-consume-scroll-c    (Fn [] Double)                           "wkit_consume_scroll")
+(register wkit-consume-look-dx-c   (Fn [] Double)                           "wkit_consume_look_dx")
+(register wkit-consume-look-dy-c   (Fn [] Double)                           "wkit_consume_look_dy")
+(register wkit-pointer-locked-c    (Fn [] Int)                              "wkit_pointer_locked")
+(register wkit-mouse-btns-c        (Fn [] Int)                              "wkit_mouse_btns")
+(register wkit-ui-mouse-over-c     (Fn [] Int)                              "wkit_ui_mouse_over")
+(register wkit-is-paused-c         (Fn [] Int)                              "wkit_is_paused")
+(register wkit-set-paused-c        (Fn [Int] ())                            "wkit_set_paused")
+(register wkit-toggle-pause-c      (Fn [] ())                               "wkit_toggle_pause")
+(register wkit-mouse-ndc-x-c       (Fn [] Double)                           "wkit_mouse_ndc_x")
+(register wkit-mouse-ndc-y-c       (Fn [] Double)                           "wkit_mouse_ndc_y")
+(register wkit-key-down-c          (Fn [(Ptr GLFWwindow) Int] Int)          "wkit_key_down")
+(register wkit-emit-js-c           (Fn [(Ptr CChar)] ())                    "wkit_emit_js")
+(register wkit-apply-input-c       (Fn [Int Float] ())                      "wkit_apply_input_state_internal")
+
+(defmodule WkitWGSL
+  ;; Standard 3-vertex NDC fullscreen triangle (`VsOut { pos, ndc }`, `@vertex fn vs_main`)
+  (defn fullscreen-vs-wgsl []
+    (String.copy "
+struct VsOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0)       ndc: vec2<f32>,
+}
+
+@vertex
+fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
+    var tri = array<vec2<f32>, 3>(
+        vec2<f32>(-1.0, -1.0),
+        vec2<f32>( 3.0, -1.0),
+        vec2<f32>(-1.0,  3.0)
+    );
+    var out: VsOut;
+    out.pos = vec4<f32>(tri[vid], 0.0, 1.0);
+    out.ndc = tri[vid];
+    return out;
+}
+"))
+)
+
+(defmodule WkitApp
+  (def bind-uniform          0)
+  (def bind-readonly-storage 1)
+  (def bind-storage          2)
+
+  (defn create-uniform-buffer [ctx byte-size]
+    (wkit-make-uniform-buf ctx (Uint64.from-long (Long.from-int byte-size))))
+
+  (defn create-storage-buffer [ctx byte-size allow-readback?]
+    (wkit-make-storage-buf ctx (Uint64.from-long (Long.from-int byte-size)) (if allow-readback? 1 0)))
+
+  (defn create-explicit-compute [ctx wgsl entry binding-kinds min-sizes]
+    (let [nb (Array.length binding-kinds)
+          ms (if (= (Array.length min-sizes) nb) (wkit-int-arr-ptr min-sizes) NULL)
+          p  (wkit-create-explicit-compute-c
+               ctx (String.cstr wgsl) (String.cstr entry)
+               nb (wkit-int-arr-ptr binding-kinds) ms)]
+      (if (null? p)
+        (Result.Error (String.from-cstr (WGPU.last-error-)))
+        (Result.Success p))))
+
+  (defn free-explicit-compute [c]
+    (wkit-free-explicit-compute-c c))
+
+  (defn create-fullscreen-pass [ctx wgsl vs-entry fs-entry surf-fmt binding-kinds min-sizes]
+    (let [nb (Array.length binding-kinds)
+          ms (if (= (Array.length min-sizes) nb) (wkit-int-arr-ptr min-sizes) NULL)
+          p  (wkit-create-fullscreen-pass-c
+               ctx (String.cstr wgsl) (String.cstr vs-entry) (String.cstr fs-entry) (String.cstr surf-fmt)
+               nb (wkit-int-arr-ptr binding-kinds) ms)]
+      (if (null? p)
+        (Result.Error (String.from-cstr (WGPU.last-error-)))
+        (Result.Success p))))
+
+  (defn free-fullscreen-pass [p]
+    (wkit-free-fullscreen-pass-c p))
+
+  (defn bind-compute-buffers [ctx comp bufs byte-sizes]
+    (let [nb (Array.length bufs)
+          sz (if (= (Array.length byte-sizes) nb) (wkit-u64-arr-ptr byte-sizes) NULL)]
+      (wkit-bind-explicit-buffers-c ctx (wkit-bgl-of-compute comp) nb (wkit-buf-arr-ptr bufs) sz)))
+
+  (defn bind-fullscreen-buffers [ctx pass bufs byte-sizes]
+    (let [nb (Array.length bufs)
+          sz (if (= (Array.length byte-sizes) nb) (wkit-u64-arr-ptr byte-sizes) NULL)]
+      (wkit-bind-explicit-buffers-c ctx (wkit-bgl-of-fullscreen pass) nb (wkit-buf-arr-ptr bufs) sz)))
+
+  (defn encode-compute! [enc comp bg gx gy gz]
+    (wkit-encode-compute-dispatch-c
+      enc comp bg
+      (Uint32.from-long (Long.from-int gx))
+      (Uint32.from-long (Long.from-int gy))
+      (Uint32.from-long (Long.from-int gz))))
+
+  (defn encode-fullscreen-draw! [enc target-view pass bg r g b a clear?]
+    (wkit-encode-fullscreen-draw-c enc target-view pass bg r g b a (if clear? 1 0)))
+
+  (defn verify-headless-draw! [ctx pass bg width height]
+    (> (wkit-headless-draw-verify-c ctx pass bg width height) 0))
+)
+
+(defmodule WkitBridge
+  (defn install-callbacks! [win]     (wkit-install-callbacks-c win))
+  (defn set-param! [slot val]        (wkit-set-param-slot-c slot val))
+  (defn param [slot]                 (wkit-get-param-slot-c slot))
+  (defn param-int [slot]             (Double.round (wkit-get-param-slot-c slot)))
+  (defn param-bool? [slot]           (> (wkit-get-param-slot-c slot) 0.5))
+  (defn push-cmd! [cmd]              (wkit-push-cmd-c cmd))
+  (defn consume-cmd []               (wkit-consume-cmd-c))
+  (defn consume-scroll []            (wkit-consume-scroll-c))
+  (defn consume-look-dx []           (wkit-consume-look-dx-c))
+  (defn consume-look-dy []           (wkit-consume-look-dy-c))
+  (defn pointer-locked? []           (> (wkit-pointer-locked-c) 0))
+  (defn mouse-btns []                (wkit-mouse-btns-c))
+  (defn lmb-down? []                 (/= (Int.bit-and (wkit-mouse-btns-c) 1) 0))
+  (defn rmb-down? []                 (/= (Int.bit-and (wkit-mouse-btns-c) 2) 0))
+  (defn mmb-down? []                 (/= (Int.bit-and (wkit-mouse-btns-c) 4) 0))
+  (defn ui-mouse-over? []            (> (wkit-ui-mouse-over-c) 0))
+  (defn paused? []                   (> (wkit-is-paused-c) 0))
+  (defn set-paused! [p?]             (wkit-set-paused-c (if p? 1 0)))
+  (defn toggle-pause! []             (wkit-toggle-pause-c))
+  (defn mouse-ndc-x []               (wkit-mouse-ndc-x-c))
+  (defn mouse-ndc-y []               (wkit-mouse-ndc-y-c))
+  (defn key-down? [win key]          (> (wkit-key-down-c win key) 0))
+  (defn emit-js! [js-str]            (wkit-emit-js-c (String.cstr js-str)))
+  (defn set-input-state! [kind val]  (wkit-apply-input-c kind (Double.to-float val)))
+
+  (defn poll-canvas-size [win out-w out-h]
+    (wkit-poll-canvas-size-c win (wkit-int-ref-ptr out-w) (wkit-int-ref-ptr out-h)))
+
+  ;; Compute world-space aim ray direction: center crosshair when pointer-locked or over HUD, else cursor NDC ray!
+  (defn aim-ray-dir [cam-fwd cam-up width height tan-half-fov]
+    (if (or (pointer-locked?) (ui-mouse-over?))
+      @cam-fwd
+      (let [rgt   (Vector3.normalize &(Vector3.cross cam-fwd cam-up))
+            ndc-x (mouse-ndc-x)
+            ndc-y (mouse-ndc-y)
+            asp   (/ (Double.from-int (max 1 width))
+                     (Double.from-int (max 1 height)))
+            rx-v  (Vector3.mul &rgt (* (* ndc-x asp) tan-half-fov))
+            ry-v  (Vector3.mul cam-up (* ndc-y tan-half-fov))]
+        (Vector3.normalize &(Vector3.add cam-fwd &(Vector3.add &rx-v &ry-v))))))
+)

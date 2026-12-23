@@ -7,3 +7,4 @@
 (load "wgpu_engine.carp")
 (load "gpu_batcher.carp")
 (load "line_pass.carp")
+(load "wgpu_web_app.carp")
